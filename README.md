@@ -1,0 +1,45 @@
+# OnTrack food data: Australian packaged products
+
+A cleaned subset of [Open Food Facts](https://world.openfoodfacts.org): about 62,000 products tagged as sold in Australia that have energy, protein, fat and carbohydrate per 100 g or 100 mL. It's the packaged-product database bundled in the OnTrack iOS app.
+
+## Files
+
+- `data/au_products.json`: one JSON array, one object per product.
+- `scripts/`: the scripts that build it from the Open Food Facts database export.
+
+### Fields
+
+| Key | Meaning |
+|---|---|
+| `id` | Barcode |
+| `n`, `b` | Product name, brand |
+| `u` | Unit: `g` or `ml` (values are per 100 of it) |
+| `kj` | Energy (kJ) |
+| `p`, `f`, `c` | Protein, fat, carbohydrate (g) |
+| `su`, `fi`, `sf` | Sugars, fibre, saturated fat (g), when known |
+| `na` | Sodium (mg), when known |
+| `sq`, `s` | Serving quantity and label, when known |
+| `sc` | Popularity score used for ranking |
+
+## Rebuild
+
+Needs about 8 GB free and Python with `duckdb`.
+
+```sh
+# 1. Download https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet
+python -I scripts/extract_au.py food.parquet au_raw.parquet      # Australian subset (DuckDB)
+python -I scripts/build_compact.py au_raw.parquet out/           # cleaning, de-duplication, compact JSON
+python3 -I scripts/postclean.py out/au_products.json             # per-serving and kJ repairs
+```
+
+Cleaning drops products without core nutrition or a usable name, impossible values, and energy that disagrees with the macros by more than 20% (it repairs kcal/kJ mix-ups). It also removes duplicates and energy outliers more than 15% from the median of the same brand and name.
+
+## Licence
+
+This database is a derivative of Open Food Facts and is made available under the [Open Database License (ODbL) v1.0](https://opendatacommons.org/licenses/odbl/1-0/). Individual contents are under the [Database Contents License](https://opendatacommons.org/licenses/dbcl/1-0/).
+
+Source: © Open Food Facts contributors, https://world.openfoodfacts.org.
+
+The scripts in `scripts/` are released under the MIT licence.
+
+Nutrition values come from the community and from product labels. They may contain errors and aren't medical or dietary advice.
