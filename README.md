@@ -1,10 +1,11 @@
-# OnTrack food data: Australian packaged products
+# OnTrack food data: Australian and UK packaged products
 
-A cleaned subset of [Open Food Facts](https://world.openfoodfacts.org): about 62,000 products tagged as sold in Australia that have energy, protein, fat and carbohydrate per 100 g or 100 mL. It's the packaged-product database bundled in the OnTrack iOS app.
+Cleaned subsets of [Open Food Facts](https://world.openfoodfacts.org): about 62,000 products tagged as sold in Australia and about 137,000 tagged as sold in the United Kingdom, each with energy, protein, fat and carbohydrate per 100 g or 100 mL. They're the packaged-product databases bundled in the OnTrack iOS app (one per region).
 
 ## Files
 
-- `data/au_products.json`: one JSON array, one object per product.
+- `data/au_products.json`: Australian products, one JSON array, one object per product.
+- `data/uk_products.json`: UK products, same format.
 - `scripts/`: the scripts that build it from the Open Food Facts database export.
 
 ### Fields
@@ -30,6 +31,11 @@ Needs about 8 GB free and Python with `duckdb`.
 python -I scripts/extract_au.py food.parquet au_raw.parquet      # Australian subset (DuckDB)
 python -I scripts/build_compact.py au_raw.parquet out/           # cleaning, de-duplication, compact JSON
 python3 -I scripts/postclean.py out/au_products.json             # per-serving and kJ repairs
+
+# UK: the same steps with the country tag and output name
+python -I scripts/extract_au.py food.parquet uk_raw.parquet en:united-kingdom
+python -I scripts/build_compact.py uk_raw.parquet out/ uk_products
+python3 -I scripts/postclean.py out/uk_products.json
 ```
 
 Cleaning drops products without core nutrition or a usable name, impossible values, and energy that disagrees with the macros by more than 20% (it repairs kcal/kJ mix-ups). It also removes duplicates and energy outliers more than 15% from the median of the same brand and name.

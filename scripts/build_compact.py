@@ -1,13 +1,14 @@
 """OnTrack: build OnTrack/Resources/au_products.json (Open Food Facts, ODbL) from the AU parquet subset.
 Step 2: analyse the Australian OFF subset, apply cleaning rules, write a compact app dataset.
 
-Usage: python -I build_compact.py <au_raw.parquet> <outdir>
+Usage: python -I build_compact.py <au_raw.parquet> <outdir> [uk_products]
 Writes: <outdir>/au_products.json.gz (cleaned, compact, AFCD-like keys), <outdir>/stats.json,
         <outdir>/au_products.json (uncompressed, for size measurements), <outdir>/rejects_sample.json
 """
 import duckdb, sys, json, re, gzip, lzma, collections, unicodedata, os
 
 src, outdir = sys.argv[1], sys.argv[2]
+base = sys.argv[3] if len(sys.argv) > 3 else "au_products"   # uk_products for the UK subset
 os.makedirs(outdir, exist_ok=True)
 con = duckdb.connect()
 rows = con.execute(f"SELECT * FROM read_parquet('{src}')").fetchall()
@@ -235,9 +236,9 @@ bn = collections.Counter((e.get("b", "").lower(), e["n"].lower()) for e in out)
 S["same_brand_name_diff_qty_extra_rows"] = sum(v - 1 for v in bn.values() if v > 1)
 
 raw = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()
-open(os.path.join(outdir, "au_products.json"), "wb").write(raw)
+open(os.path.join(outdir, f"{base}.json"), "wb").write(raw)
 gz = gzip.compress(raw, 9)
-open(os.path.join(outdir, "au_products.json.gz"), "wb").write(gz)
+open(os.path.join(outdir, f"{base}.json.gz"), "wb").write(gz)
 sizes = {"json_raw": len(raw), "gzip9": len(gz), "xz9e": len(lzma.compress(raw, preset=9 | lzma.PRESET_EXTREME))}
 
 stats = {"energy_deviation_hist": dict(dev_hist), "counts": dict(S), "reject_reasons": dict(reject_reasons.most_common()), "sizes": sizes,

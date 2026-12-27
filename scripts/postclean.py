@@ -24,7 +24,7 @@ DRINK = re.compile(r"\b(soft drink|soda|cola|coke|pepsi|lemonade|ginger beer|spo
                    r"iced tea|energy drink|red bull|monster|sparkling|mineral water|kombucha|tonic|solo|fanta|sprite|"
                    r"creaming soda|mountain dew|schweppes|bundaberg)\b", re.I)
 NOT_DRINK = re.compile(r"cordial|syrup|concentrate|powder|mix|tablet|chips|biscuit|cracker|lolly|lollies|gumm|jelly|"
-                       r"ice cream|chocolate|cake|\bbar\b|rum|vodka|whisk|bourbon|\bgin\b|%", re.I)
+                       r"ice cream|chocolate|cake|scone|bread|crisps|sweets|\bbar\b|rum|vodka|whisk|bourbon|\bgin\b|%", re.I)
 
 
 def norm(s):
