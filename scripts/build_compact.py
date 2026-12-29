@@ -1,19 +1,50 @@
 """OnTrack: build OnTrack/Resources/au_products.json (Open Food Facts, ODbL) from the AU parquet subset.
 Step 2: analyse the Australian OFF subset, apply cleaning rules, write a compact app dataset.
 
-Usage: python -I build_compact.py <au_raw.parquet> <outdir> [uk_products]
+Usage: python -I build_compact.py <au_raw.parquet> <outdir> [uk_products] [--langs en,fr] [--exclude pet_codes.parquet]
 Writes: <outdir>/au_products.json.gz (cleaned, compact, AFCD-like keys), <outdir>/stats.json,
         <outdir>/au_products.json (uncompressed, for size measurements), <outdir>/rejects_sample.json
+
+--langs: the country's own languages, most used first (default en). The product's name in one of them is used;
+         when that isn't English and an English name exists, it is kept as "ne" (English alias for search).
+         Names in another script (Japanese, Greek…) are only kept when a local language uses that script.
+--exclude: a parquet/text file of barcodes to drop (pet food found by OFF categories, see README).
+Pet food is also dropped by name/brand words, so the build works without the file.
 """
 import duckdb, sys, json, re, gzip, lzma, collections, unicodedata, os
 
-src, outdir = sys.argv[1], sys.argv[2]
-base = sys.argv[3] if len(sys.argv) > 3 else "au_products"   # uk_products for the UK subset
+args = sys.argv[1:]
+opts = {}
+for flag in ("--langs", "--exclude"):
+    if flag in args:
+        i = args.index(flag)
+        opts[flag] = args[i + 1]
+        del args[i:i + 2]
+src, outdir = args[0], args[1]
+base = args[2] if len(args) > 2 else "au_products"   # uk_products for the UK subset
+LOCAL = [l.strip() for l in opts.get("--langs", "en").split(",") if l.strip()]
+NON_LATIN_LANGS = {"ja", "zh", "ko", "ru", "uk", "bg", "sr", "el", "ar", "fa", "he", "th", "hi", "ka", "hy", "mk", "be"}
+KEEP_NON_LATIN = any(l in NON_LATIN_LANGS for l in LOCAL)
 os.makedirs(outdir, exist_ok=True)
 con = duckdb.connect()
 rows = con.execute(f"SELECT * FROM read_parquet('{src}')").fetchall()
 cols = [d[0] for d in con.description]
 rows = [dict(zip(cols, r)) for r in rows]
+EXCLUDE = set()
+if "--exclude" in opts:
+    ex = opts["--exclude"]
+    if ex.endswith(".parquet"):
+        EXCLUDE = {r[0] for r in con.execute(f"SELECT code FROM read_parquet('{ex}')").fetchall()}
+    else:
+        EXCLUDE = {l.strip() for l in open(ex) if l.strip()}
+# Pet food by words, for when OFF's categories are missing (whole words; brands that only make pet food)
+PET = re.compile(r"(?<!hot )(?<!hot-)(?<!corn )\b(dog|dogs|cat|cats|puppy|puppies|kitten|kittens|pet|pets|canine|feline)\s*"
+                 r"(food|foods|treats?|biscuits?|kibble|chews?|dinner|pouch|jerky|dental)\b"
+                 r"|\bfor (adult |senior |small |large )?(dogs|cats|puppies|kittens)\b"
+                 r"|\b(chaton|chiot|hund|hunde|katze|katzen)\b"
+                 r"|\b(whiskas|pedigree|friskies|fancy feast|sheba|iams|royal canin|hill'?s science|purina|dentastix|"
+                 r"schmackos|meow mix|blue buffalo|greenies|supercoat|beneful|alpo|milk-bone|winalot|bakers complete|"
+                 r"natures menu|wainwright'?s|canagan|james wellbeloved|forthglade|applaws|lily'?s kitchen|ziwi peak)\b", re.I)
 
 S = collections.Counter()          # headline counters
 brand_counts = collections.Counter()
@@ -28,21 +59,40 @@ NUT = {"energy-kj": "kj", "energy-kcal": "kcal", "energy": "energy", "proteins":
 NON_LATIN = re.compile(r"[\u0370-\u03ff\u0400-\u04ff\u0590-\u06ff\u0e00-\u0e7f\u1100-\u11ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 
 def pick_name(pn, lang):
-    """product_name is a list of {lang,text}; prefer en, then main, then product lang, then any."""
+    """product_name is a list of {lang,text}. Prefer the country's own languages (LOCAL, in order; the
+    product's main name counts as its own language), then English, then the main name, then any.
+    Returns (name, its language, English name or None). With LOCAL = [en] this is the old order: en, main, lang."""
     if not pn:
-        return None, None
+        return None, None, None
     by = {}
     for e in pn:
         t = (e.get("text") or "").strip()
         if t:
             by.setdefault(e.get("lang"), t)
-    for k in ("en", "main", lang):
-        if k in by:
-            return by[k], ("en" if k == "en" else (lang if k == "main" else k))
+    if "main" in by and lang and lang not in by:
+        by[lang] = by["main"]
+    order = []
+    for l in LOCAL:
+        if l == lang:
+            order.append(l)
+    order += [l for l in LOCAL if l not in order] + ["en", "main", lang]
+    for k in order:
+        if k and k in by:
+            kl = lang if k == "main" else k
+            en = by.get("en")
+            return by[k], kl, (en if en and kl != "en" and en.casefold() != by[k].casefold() else None)
     if by:
         k, t = next(iter(by.items()))
-        return t, k
-    return None, None
+        return t, k, None
+    return None, None, None
+
+
+def ukey(s):
+    """Unicode-safe comparison key: accents folded, case folded, punctuation and spaces removed
+    (the old ASCII-only key turned every Japanese or Greek name into the same empty string)."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return re.sub(r"[\W_]+", "", s.casefold())
 
 def tidy(s):
     s = re.sub(r"\s+", " ", s).strip()
@@ -54,9 +104,10 @@ def first_brand(b):
     return tidy(b.split(",")[0])
 
 def bnorm(b):
-    b = b.lower().replace("\u2019", "'")
+    b = unicodedata.normalize("NFKD", b.replace("\u2019", "'"))
+    b = "".join(ch for ch in b if not unicodedata.combining(ch)).casefold()
     b = re.sub(r"'s\b", "s", b)
-    return re.sub(r"[^a-z0-9&]+", " ", b).strip()
+    return re.sub(r"[^\w&]+|_", " ", b).strip()
 
 dev_hist = collections.Counter()
 repaired = collections.Counter()
@@ -74,7 +125,7 @@ for r in rows:
     S["au_total"] += 1
     if r["obsolete"]:
         S["obsolete"] += 1
-    name, nlang = pick_name(r["product_name"], r["lang"])
+    name, nlang, en_name = pick_name(r["product_name"], r["lang"])
     brand = first_brand(r["brands"])
     lang_counts[r["lang"] or "?"] += 1
     nut = {}
@@ -112,6 +163,8 @@ for r in rows:
     reasons = []
     if r["obsolete"]:
         reasons.append("obsolete")
+    if r["code"] in EXCLUDE or PET.search(f"{name or ''} | {r['brands'] or ''} | {en_name or ''}"):
+        reasons.append("pet_food")
     if not has_name:
         reasons.append("no_name")
     if not has_core:
@@ -147,12 +200,13 @@ for r in rows:
         elif kj == 0 and calc_kj > 200:
             reasons.append("zero_energy_with_macros")
     if has_name:
-        if NON_LATIN.search(name) and not re.search(r"[a-zA-Z]{3,}", name):
+        if not KEEP_NON_LATIN and NON_LATIN.search(name) and not re.search(r"[a-zA-Z]{3,}", name):
             flags.append("non_latin_name")
             reasons.append("non_english_name")
         elif nlang not in ("en", None) and r["lang"] not in ("en",):
             flags.append("name_lang_" + str(nlang))
-        if len(name) < 3 or re.fullmatch(r"[\d\W_]+", name):
+        if len(name) < (1 if KEEP_NON_LATIN and NON_LATIN.search(name) else 3) or re.fullmatch(r"[\d\W_]+", name) \
+                or name.strip() == (r["code"] or "").strip():
             reasons.append("junk_name")
     for rr in reasons:
         reject_reasons[rr] += 1
@@ -173,6 +227,8 @@ for r in rows:
         name = " - ".join(seen)
     name = name[:90]
     e = {"id": r["code"], "n": name}
+    if en_name:
+        e["ne"] = tidy(en_name)[:90]
     if brand:
         e["b"] = brand
     e["u"] = "ml" if is_liquid(r["quantity"], r["product_quantity_unit"]) else "g"
@@ -196,7 +252,7 @@ for r in rows:
     if pop:
         e["sc"] = int(pop)
     # duplicate detection: same brand+name+quantity (normalised) -> keep most scanned / most recent
-    key = (brand.lower(), re.sub(r"[^a-z0-9]", "", name.lower()), re.sub(r"\s", "", (r["quantity"] or "").lower()))
+    key = (bnorm(brand), ukey(name), re.sub(r"\s", "", (r["quantity"] or "").casefold()))
     S["clean_before_dedupe"] += 1
     if key in seen_keys:
         S["dup_brand_name_qty"] += 1
@@ -214,7 +270,7 @@ for r in rows:
 # the group's median when the group has >= 3 rows (catches per-serve values entered as per 100 g)
 groups = collections.defaultdict(list)
 for i, e in enumerate(out):
-    groups[(bnorm(e.get("b", "")), re.sub(r"[^a-z0-9]", "", e["n"].lower()))].append(i)
+    groups[(bnorm(e.get("b", "")), ukey(e["n"]))].append(i)
 drop = set()
 for ids in groups.values():
     if len(ids) >= 3:
@@ -232,7 +288,7 @@ out.sort(key=lambda e: -e.get("sc", 0))
 S["clean_final"] = len(out)
 
 # exact-duplicate nutrition among same brand+name but different quantity (e.g. multipack sizes)
-bn = collections.Counter((e.get("b", "").lower(), e["n"].lower()) for e in out)
+bn = collections.Counter((bnorm(e.get("b", "")), ukey(e["n"])) for e in out)
 S["same_brand_name_diff_qty_extra_rows"] = sum(v - 1 for v in bn.values() if v > 1)
 
 raw = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()

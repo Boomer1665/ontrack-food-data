@@ -28,8 +28,11 @@ NOT_DRINK = re.compile(r"cordial|syrup|concentrate|powder|mix|tablet|chips|biscu
 
 
 def norm(s):
-    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
-    return " ".join(sorted(set(re.findall(r"[a-z0-9]+", s)) - {"the", "and", "with", "s"}))
+    """Word-set key, accents folded; Unicode-safe (ASCII-only folding made every Japanese or Greek name the
+    same empty key, grouping unrelated products)."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(ch for ch in s if not unicodedata.combining(ch)).casefold()
+    return " ".join(sorted(set(re.findall(r"[^\W_]+", s)) - {"the", "and", "with", "s"}))
 
 
 def kcal(x):
